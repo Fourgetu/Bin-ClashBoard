@@ -498,6 +498,37 @@ test('custom rules can be reordered without removing comments or blank lines', (
   )
 })
 
+test('OpenClash reorders the displayed slots and preserves hidden rules and scalar spelling', () => {
+  const a = '"DOMAIN,a.example,DIRECT"'
+  const b = "'DOMAIN,b.example,Proxy'"
+  const render = (first, second, third) =>
+    `rules:\n- ${first} # first slot\n- RULE-SET,hidden,Proxy\n- ${second}\n- MATCH,DIRECT\n- ${third}\n`
+  const content = render(a, b, a)
+  const options = { standalone: true }
+  const read = (yaml) =>
+    parseProxyDomainCustomRulesFromYamlContentForTesting(yaml, 'pre', options).map((e) => e.raw)
+  const [one, two] = read(content)
+  const save = (order) => reorderProxyDomainRulesInYamlContentForTesting(content, order, 'pre', options)
+  const changed = save([two, one, one])
+  assert.equal(changed.content, render(b, a, a))
+  assert.deepEqual(read(changed.content), [two, one, one])
+  assert.equal(save([one, two, one]).changed, false)
+  assert.throws(() => save([one, two, two]), { statusCode: 400 })
+})
+
+test('Nikki reorders only the selected side of the rule-set boundary', () => {
+  const pre = ['DOMAIN,a,DIRECT', 'DOMAIN,b,DIRECT']
+  const post = ['DOMAIN,c,Proxy', 'DOMAIN,d,Proxy']
+  const render = (a, b) => ['rules:', ...[...a, 'RULE-SET,stream,Proxy', ...b, 'MATCH,DIRECT'].map((x) => '- ' + x)].join('\n')
+  const content = render(pre, post)
+  for (const mode of ['pre', 'post']) {
+    const order = (mode === 'pre' ? pre : post).slice().reverse()
+    const result = reorderProxyDomainRulesInYamlContentForTesting(content, order, mode)
+    assert.equal(result.content, render(mode === 'pre' ? order : pre, mode === 'post' ? order : post))
+    assert.throws(() => reorderProxyDomainRulesInYamlContentForTesting(content, [...pre, ...post], mode), { statusCode: 400 })
+  }
+})
+
 test('custom rule reorder rejects incomplete filtered lists', () => {
   assert.throws(
     () =>

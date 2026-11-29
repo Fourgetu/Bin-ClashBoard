@@ -494,6 +494,29 @@ async function coffeeJson(suffix, signal, timeoutMs = 25_000) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
 }
 
+// Some exits can reach Cloudflare but reset TLS to Net.Coffee. Both witnesses must
+// observe the connection through this exact probe; a direct request would reveal the panel IP.
+export async function readNodeExitIp(proxy, signal, get = proxyGet) {
+  const failures = []
+  for (const host of ['ip.net.coffee', 'www.cloudflare.com']) {
+    signal?.throwIfAborted()
+    try {
+      const result = await get(proxy, `https://${host}/cdn-cgi/trace`, {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(6000)].filter(Boolean)),
+        maxBytes: 16_000,
+      })
+      if (result.status !== 200 || result.limited) throw new Error(`无有效响应（HTTP ${result.status}）`)
+      const ip = result.body.match(/^ip=([^\r\n]+)$/m)?.[1]?.trim()
+      if (!ip || !isPublicAddress(ip)) throw new Error('未返回有效公网 IP')
+      return ip
+    } catch (error) {
+      signal?.throwIfAborted()
+      failures.push(`${host}: ${error.message}`)
+    }
+  }
+  throw new Error(`无法通过所选节点确认出口 IP（${failures.join('；')}）`)
+}
+
 export async function testNode(proxy, kind, signal) {
   if (kind === 'download') {
     const result = await proxyGet(proxy, DOWNLOAD_URL, {
@@ -512,18 +535,7 @@ export async function testNode(proxy, kind, signal) {
       direction: 'download',
     }
   }
-  const result = await proxyGet(proxy, 'https://ip.net.coffee/cdn-cgi/trace', {
-    signal,
-    maxBytes: 16_000,
-  })
-  if (result.status !== 200 || result.limited)
-    throw new Error(`无法获取节点出口（HTTP ${result.status}）`)
-  const ip = result.body
-    .split('\n')
-    .find((line) => line.startsWith('ip='))
-    ?.slice(3)
-    .trim()
-  if (!net.isIP(ip || '')) throw new Error('检测站点未返回有效的节点出口 IP')
+  const ip = await readNodeExitIp(proxy, signal)
   const data = await coffeeJson(`ip/lookup/${encodeURIComponent(ip)}`, signal)
   if (data.ip !== ip) throw new Error('Net.Coffee 返回的 IP 与节点出口不一致，本次结果无效')
   // Radar is ASN-wide historical data, not a measurement of this individual IP.

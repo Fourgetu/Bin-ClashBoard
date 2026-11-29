@@ -2232,7 +2232,7 @@ const buildProxyDomainRuleCounts = (rules) => {
   return counts
 }
 
-const reorderProxyDomainRulesInYamlContent = (content, orderedRules = []) => {
+const reorderProxyDomainRulesInYamlContent = (content, orderedRules = [], mode = 'pre', options = {}) => {
   if (!Array.isArray(orderedRules) || orderedRules.some((rule) => typeof rule !== 'string')) {
     throw createBadRequestError('orderedRules must be an array of strings')
   }
@@ -2249,10 +2249,8 @@ const reorderProxyDomainRulesInYamlContent = (content, orderedRules = []) => {
     throw new Error('YAML rules must be an array.')
   }
 
-  const ruleItems = rulesNode.items.filter(
-    (item) => typeof item?.value === 'string' && Array.isArray(item.range),
-  )
-  const currentRules = ruleItems.map((item) => String(item.value))
+  const slots = collectProxyDomainCustomRuleSlots(content, rulesNode, mode, options)
+  const currentRules = slots.map(({ entry }) => entry.raw)
 
   if (orderedRules.length !== currentRules.length) {
     throw createBadRequestError('orderedRules must contain every enabled custom rule')
@@ -2283,10 +2281,17 @@ const reorderProxyDomainRulesInYamlContent = (content, orderedRules = []) => {
   }
 
   let updatedContent = String(content || '')
-  const replacements = ruleItems.map((item, index) => ({
+  // Move the original scalar tokens so quoted rules and alternate spellings survive a drag.
+  const tokens = new Map()
+  for (const { item, entry } of slots) {
+    const key = normalizeOrderedProxyDomainRule(entry.raw)
+    if (!tokens.has(key)) tokens.set(key, [])
+    tokens.get(key).push(content.slice(item.range[0], item.range[1]))
+  }
+  const replacements = slots.map(({ item }, index) => ({
     start: item.range[0],
     end: item.range[1],
-    value: normalizeOrderedProxyDomainRule(orderedRules[index]),
+    value: tokens.get(normalizeOrderedProxyDomainRule(orderedRules[index])).shift(),
   }))
 
   replacements
@@ -2522,7 +2527,9 @@ const reorderProxyDomainRulesOnOpenWrt = async (input = {}) => {
       const snapshot = await detectRuleSourceFromOpenWrtClient(client, config.plugin)
       const configPath = getWritableProxyDomainRulePath(snapshot, customGroupMode)
       const content = await readRemoteFile(client, configPath)
-      const result = reorderProxyDomainRulesInYamlContent(content, orderedRules)
+      const result = reorderProxyDomainRulesInYamlContent(content, orderedRules, customGroupMode, {
+        standalone: snapshot.plugin === 'openclash',
+      })
 
       if (result.changed) {
         await writeRemoteFile(client, configPath, result.content)
@@ -2632,6 +2639,11 @@ const parseProxyDomainCustomRulesFromYamlContent = (
     throw new Error('YAML rules must be an array.')
   }
 
+  return collectProxyDomainCustomRuleSlots(sourceContent, rulesNode, customGroupMode, options)
+    .map(({ entry }) => entry)
+}
+
+const collectProxyDomainCustomRuleSlots = (sourceContent, rulesNode, customGroupMode, options) => {
   const entries = []
   let hasSeenRuleSet = false
 
@@ -2662,7 +2674,7 @@ const parseProxyDomainCustomRulesFromYamlContent = (
     const entry = parseRuleEntryFromTextLine(value, line, options.source || 'custom')
 
     if (entry) {
-      entries.push(entry)
+      entries.push({ item, entry })
     }
   })
 

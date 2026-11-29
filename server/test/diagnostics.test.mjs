@@ -32,10 +32,42 @@ import {
   openClashRuntimeConfigs,
   parseDhcpLeases,
   proxyGet,
+  readNodeExitIp,
   registerDiagnostics,
   selectProbeNodes,
   withProbe,
 } from '../diagnostics.mjs'
+
+test('exit lookup falls back inside the same proxy and accepts a valid trace only', async () => {
+  const proxy = { host: '127.0.0.1', port: 1234, auth: 'probe:test' }
+  for (const first of [new Error('TLS reset'), { status: 403 }, { status: 200, body: 'ip=127.0.0.1' }]) {
+    const hosts = []
+    const ip = await readNodeExitIp(proxy, undefined, async (p, url) => {
+      assert.equal(p, proxy)
+      hosts.push(new URL(url).host)
+      if (hosts.length === 2) return { status: 200, body: 'ip=2606:4700:4700::1111\r\n' }
+      if (first instanceof Error) throw first
+      return first
+    })
+    assert.equal(ip, '2606:4700:4700::1111')
+    assert.deepEqual(hosts, ['ip.net.coffee', 'www.cloudflare.com'])
+  }
+  let calls = 0
+  const first = await readNodeExitIp(proxy, undefined, async () => {
+    calls++
+    return { status: 200, body: 'ip=1.1.1.1\n' }
+  })
+  assert.equal(first, '1.1.1.1')
+  assert.equal(calls, 1)
+  await assert.rejects(readNodeExitIp(proxy, undefined, async () => ({ status: 200, body: 'blocked' })), /无法通过所选节点确认出口 IP/)
+  const controller = new AbortController()
+  await assert.rejects(readNodeExitIp(proxy, controller.signal, async () => {
+    calls++
+    controller.abort()
+    throw new Error('closed')
+  }), { name: 'AbortError' })
+  assert.equal(calls, 2)
+})
 
 const rule = (type, payload, proxy = 'Proxy') => ({ type, payload, proxy })
 test('OpenClash diagnostics find the running generated YAML instead of a provider-less UCI source', () => {
